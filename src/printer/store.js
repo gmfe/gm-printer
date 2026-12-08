@@ -39,6 +39,16 @@ export const TR_BASE_HEIGHT = 23
 /** 分页高度运算：像素精度足够，避免热路径中 Big.js 开销 */
 const roundHeight = n => Math.round(n * 100) / 100
 
+/**
+ * 「页面高度不足」提示节流：批量打印中每张单据是独立 PrinterStore 实例，
+ * 实例级 heightWarned 互不可见；且宿主（如 mesv2 装箱链路）一轮打印会做
+ * N+1 次独立 ReactDOM.render（逐份 N 次 + 汇总 1 次），渲染之间隔 await，
+ * 纯毫秒级窗口拦不住。按 10s 时间窗收敛为只弹一次；取舍：10s 内连续发起的
+ * 第二次打印动作不再重复提示（宿主可据 onReady 信号自行反馈）
+ */
+const HEIGHT_INSUFFICIENT_WARN_INTERVAL = 10 * 1000
+let lastHeightInsufficientWarnAt = 0
+
 /** 判断行是否含可拆分的采购明细（普通长文本列不可拆分） */
 const canSplitRowDetails = (dataKey, row) => {
   if (!row || dataKey.includes('noLineBreak')) return false
@@ -67,9 +77,14 @@ class PrinterStore {
 
   @observable pages = [] // [{type, index, begin, end}]
 
-  /** 当前页剩余空白高度 */
+  /** 行数填充基准：填充表格最后一段所在页的剩余空白高度；无填充表格时为末页剩余 */
   @observable remainPageHeight = 0
   @observable isSave = false
+
+  /** 分页失败（页面高度不足）：渲染层与打印入口据此跳过，避免产出/打印空白页 */
+  @observable paginationFailed = false
+  /** 「页面高度不足」提示去重：一轮分页周期（成功前）只弹一次 */
+  heightWarned = false
   /** data._table 非 observable，变更后递增以驱动预览重渲 */
   @observable dataRevision = 0
 
@@ -116,6 +131,38 @@ class PrinterStore {
     this.pages = [] // [page, page, ...] page 为数组
     this.data = data
     this.selected = null
+    this.paginationFailed = false
+    this.heightWarned = false
+  }
+
+  /**
+   * 页面高度不足，分页失败：
+   * 置失败态（渲染/打印入口据此跳过）并提示；同一轮分页（成功前）只提示一次，
+   * 避免行数填充的「分页→补空行→重分页」或编辑器反复触发时重复弹窗
+   */
+  @action
+  markHeightInsufficient() {
+    this.paginationFailed = true
+    this.pages = []
+    this.remainPageHeight = 0
+    this.isSave = true
+    this.config.isSave = true
+    if (!this.heightWarned) {
+      const now = Date.now()
+      if (
+        now - lastHeightInsufficientWarnAt >
+        HEIGHT_INSUFFICIENT_WARN_INTERVAL
+      ) {
+        // 实际弹窗时才置实例标记与节流时间戳；被节流的批量单据保持未提示态
+        this.heightWarned = true
+        lastHeightInsufficientWarnAt = now
+        Tip.warning(
+          i18next.t(
+            '检测到当前页面高度不足，无法完整渲染，请重新设置页面高度！'
+          )
+        )
+      }
+    }
   }
 
   @action
@@ -326,16 +373,13 @@ class PrinterStore {
 
     // 使用本地数组累积分页结果，避免循环中反复触发 observable 更新
     const pages = []
+    // 各表格的行高数组（含明细拆分 splice 后的结果），供行数填充基准按同一口径复算
+    const splicedHeightsMap = {}
     // 每页必有 页眉header, 页脚footer , 签名
     const allPagesHaveThisHeight = heightMap.header + heightMap.footer
     // 退出计算! 因为页眉 + 页脚 > currentPageHeight,页面装不下其他东西
     if (allPagesHaveThisHeight > pageHeight) {
-      this.pages = []
-      this.isSave = true
-      this.config.isSave = true
-      Tip.warning(
-        i18next.t('检测到当前页面高度不足，无法完整渲染，请重新设置页面高度！')
-      )
+      this.markHeightInsufficient()
       return
     }
 
@@ -361,37 +405,9 @@ class PrinterStore {
           index++
           continue
         }
-        const {
-          subtotal,
-          dataKey,
-          summaryConfig,
-          overallOrder,
-          diySubtotal
-        } = content
-        // 如果显示每页合计,那么table高度多预留一行高度
-        const subtotalTrHeight = subtotal.show ? getSumTrHeight(subtotal) : 0
-        // 如果显示整单合计,那么table高度多预留一行高度
-        const overallOrderTrHeight = overallOrder?.show
-          ? getOverallOrderTrHeight(overallOrder)
-          : 0
-        // 如果每页合计(新的),那么table高度多预留一行高度
-        const pageSummaryTrHeight =
-          summaryConfig?.pageSummaryShow && !isMultiTable(dataKey) // 双栏table没有每页合计
-            ? getSumTrHeight(summaryConfig)
-            : 0
-
-        // 如果显示自定义每页合计,那么table高度多预留一行高度
-        const diySubtotalTrHeight = diySubtotal?.show
-          ? getOverallOrderTrHeight(diySubtotal) // 使用相同的计算方式
-          : 0
-
-        // 每个表格都具有的高度
-        const allTableHaveThisHeight =
-          table.head.height +
-          subtotalTrHeight +
-          pageSummaryTrHeight +
-          overallOrderTrHeight +
-          diySubtotalTrHeight
+        const { dataKey } = content
+        // 每个表格都具有的高度（表头 + 各类合计行），提取成方法供填充基准复用同一口径
+        const allTableHaveThisHeight = this.getTableAllHaveHeight(index)
 
         /** 当前page页面的最小高度 */
         const currentPageMinimumHeight =
@@ -407,6 +423,8 @@ class PrinterStore {
         const heights = [
           ...this.getNormalTableBodyHeights(table.body.heights, dataKey)
         ]
+        // 保留引用：该数组会被明细拆分 splice，填充基准需要用拆分后的行高
+        splicedHeightsMap[index] = heights
         const tableData = tableDataMap[dataKey] || []
         // 表格行的索引,用于table.slice(begin, end), 分割到不同页面中
         let begin = 0
@@ -476,18 +494,12 @@ class PrinterStore {
                   end++
                 }
               }
-              // 第一页一点表格都放不下时，什么都不展示
+              // 第一页一点表格都放不下时，终止整次分页（什么都不展示）。
+              // 直接 return 保住失败态：原先 break 后会落回函数尾部，
+              // 把 pages 冲成 [[]]、isSave 冲回 false，导致仍渲染/打印出空白页
               if (begin === 0 && end === 0 && index === 0) {
-                index++
-                this.pages = []
-                this.isSave = true
-                this.config.isSave = true
-                Tip.warning(
-                  i18next.t(
-                    '检测到当前页面高度不足，无法完整渲染，请重新设置页面高度！'
-                  )
-                )
-                break
+                this.markHeightInsufficient()
+                return
               }
               // 行无法拆分（普通长文本列）或拆分失败
               if (end === begin) {
@@ -608,13 +620,128 @@ class PrinterStore {
       currentPageHeight += this.getSignHeight()
     }
 
-    this.remainPageHeight = Math.max(
-      0,
-      Math.round(pageHeight - currentPageHeight)
+    // 行数填充基准：优先取「填充表格最后一段所在页」的剩余高度（表格底部与该页
+    // 可用底边之间的空白）。旧口径固定取末页剩余，当填充表格不在末页（下方内容
+    // 被挤到下一页）时，行数按末页空间换算会超出所在页容量：多出的空行被切到
+    // 下一页渲染成空表格，或把同页后续表格挤到下一页。
+    // 填充基准不做 Math.round 向上取整，避免整行边界多算 ≤1px 导致重分页时溢出
+    const fillRemainHeight = this.computeFillTableRemainHeight(
+      pages,
+      pageHeight,
+      heightMap,
+      splicedHeightsMap
     )
+    this.remainPageHeight =
+      fillRemainHeight != null
+        ? Math.max(0, fillRemainHeight)
+        : Math.max(0, Math.round(pageHeight - currentPageHeight))
     this.isSave = false
     this.config.isSave = false
+    // 成功分页后清失败态与提示去重标记，模板修好后可再次提示
+    this.paginationFailed = false
+    this.heightWarned = false
     this.repackVerticalMultiByPages()
+  }
+
+  /** 表格固定高度：表头 + 每页/整单/自定义合计行（不含数据行），与 computedPages 分页口径一致 */
+  getTableAllHaveHeight(contentIndex) {
+    const table = this.tablesInfo[`contents.table.${contentIndex}`]
+    if (!table?.head) return 0
+    const content = this.config.contents[contentIndex]
+    const {
+      subtotal,
+      dataKey,
+      summaryConfig,
+      overallOrder,
+      diySubtotal
+    } = content
+    // 如果显示每页合计,那么table高度多预留一行高度
+    const subtotalTrHeight = subtotal.show ? getSumTrHeight(subtotal) : 0
+    // 如果显示整单合计,那么table高度多预留一行高度
+    const overallOrderTrHeight = overallOrder?.show
+      ? getOverallOrderTrHeight(overallOrder)
+      : 0
+    // 如果每页合计(新的),那么table高度多预留一行高度
+    const pageSummaryTrHeight =
+      summaryConfig?.pageSummaryShow && !isMultiTable(dataKey) // 双栏table没有每页合计
+        ? getSumTrHeight(summaryConfig)
+        : 0
+    // 如果显示自定义每页合计,那么table高度多预留一行高度
+    const diySubtotalTrHeight = diySubtotal?.show
+      ? getOverallOrderTrHeight(diySubtotal) // 使用相同的计算方式
+      : 0
+
+    return (
+      table.head.height +
+      subtotalTrHeight +
+      pageSummaryTrHeight +
+      overallOrderTrHeight +
+      diySubtotalTrHeight
+    )
+  }
+
+  /** 行数填充目标表格在 contents 中的索引（对齐 tableConfig 的解析口径），无法解析返回 null */
+  getFillTableContentIndex() {
+    const { autoFillConfig } = this.config
+    // checked 为 false 时 region 也保留着（编辑器开关来回切），此时同样能定位，
+    // 让基准在「未开启填充」的分页里也保持正确口径
+    if (!this.selectedRegion && !autoFillConfig?.region) return null
+    const region = this.selectedRegion || autoFillConfig.region
+    const contentIndex = Number(region.split('.')[2])
+    const content = this.config.contents[contentIndex]
+    if (!content || !_.has(content, 'dataKey')) return null
+    return contentIndex
+  }
+
+  /**
+   * 填充表格最后一段所在页的剩余高度（表格底部到该页可用底边的空白）。
+   * 高度口径与 computedPages 一致：页眉页脚 + 该页各内容
+   * （表格固定高度 + 分段行高 / panel 实测高），所在页为末页时再扣签名区。
+   * 定位不到填充表格（未配置 / 表格无数据被跳过）时返回 null，由调用方退回旧口径。
+   */
+  computeFillTableRemainHeight(
+    pages,
+    pageHeight,
+    heightMap,
+    splicedHeightsMap
+  ) {
+    const fillIndex = this.getFillTableContentIndex()
+    if (fillIndex == null || !pages?.length) return null
+
+    // 定位填充表格最后一个分段所在的页（一个表格每页至多一个分段）
+    let pageIndex = -1
+    for (let i = pages.length - 1; i >= 0; i--) {
+      if (
+        (pages[i] || []).some(
+          panel => panel?.type === 'table' && panel.index === fillIndex
+        )
+      ) {
+        pageIndex = i
+        break
+      }
+    }
+    if (pageIndex < 0) return null
+
+    // 按分页同一套口径累计该页已用高度：表格下方还有内容时一并计入，
+    // 填充就只会补「表格与后续内容之间」的空隙，不会把它们挤到下一页
+    let used = heightMap.header + heightMap.footer
+    ;(pages[pageIndex] || []).forEach(panel => {
+      if (panel.type === 'table') {
+        const heights = splicedHeightsMap[panel.index] || []
+        used += this.getTableAllHaveHeight(panel.index)
+        for (let r = panel.begin; r < panel.end; r++) {
+          used += heights[r] || 0
+        }
+      } else {
+        used += heightMap[`contents.panel.${panel.index}`] || 0
+      }
+    })
+
+    // 签名只渲染在最后一页，填充所在页为末页时同样要预留
+    const signReserve =
+      pageIndex === pages.length - 1 ? this.getSignHeight() : 0
+    const remain = pageHeight - used - signReserve
+    return Number.isFinite(remain) ? remain : null
   }
 
   getTablePageRanges(contentIndex, rows) {
