@@ -20,6 +20,7 @@ import i18next from '../../locales'
  * @param summaryFieldsResultToNumber 需要转换为数字的汇总字段
  * @param formatter 精度格式化函数，由 stationv2 传入 AmountPrecisionUtil(precision_control)
  * @param highPrecisionMapping 高精度字段映射，优先用高精度字段求和
+ * @param isRoundFirst 站点配置「先舍入再合计」，为 true 时逐行先格式化再累加
  * @returns {*|string}
  */
 const sumCol = (
@@ -27,16 +28,21 @@ const sumCol = (
   dataList,
   summaryFieldsResultToNumber = [],
   formatter,
-  highPrecisionMapping
+  highPrecisionMapping,
+  isRoundFirst
 ) => {
   let result
   try {
     // 优先使用高精度字段求和
     const sumKey = getHighPrecisionField(key, highPrecisionMapping)
     const sum = dataList.reduce((acc, item) => {
-      const val = item[sumKey] ?? item._origin?.[sumKey] ?? 0
-      acc = acc.plus(val)
-      return acc
+      let val = item[sumKey] ?? item._origin?.[sumKey] ?? 0
+      // 先舍入再合计：与 calculateDiySummary（每页合计/整单合计）口径一致；
+      // 非数值（如脱敏 '***'）不进 formatter，保留 plus 抛错 -> catch 显示空的旧语义
+      if (isRoundFirst && formatter && Number.isFinite(Number(val))) {
+        val = formatter(val).toFixed()
+      }
+      return acc.plus(val)
     }, Big(0))
     result = formatSumWithPrecision(sum, formatter)
 
@@ -80,6 +86,9 @@ const PageSummary = props => {
     }
     const formatter = printerStore.config?.payAmountFormatter
     const highPrecisionMapping = printerStore.config?.highPrecisionFieldMapping
+    // 与 calculateDiySummary 取法一致：站点配置「先舍入再合计」
+    const isRoundFirst =
+      printerStore.data._origin?.precision_control?.is_round_first === true
 
     const summaryKeys = summaryConfig.summaryColumns.map(text =>
       extractSumField(text)
@@ -100,7 +109,8 @@ const PageSummary = props => {
                 currentPageTableData,
                 summaryFieldsResultToNumber,
                 formatter,
-                highPrecisionMapping
+                highPrecisionMapping,
+                isRoundFirst
               )
               html = templateSumResult(col.text, sum, key)
             } else {
