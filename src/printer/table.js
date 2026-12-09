@@ -23,6 +23,20 @@ import DiyOverallOrder from './table_diy_overallOrder_tr'
 import DiySummary from './table_diy_summary_tr'
 // import { toJS } from 'mobx'
 
+// 「列名显示明细字段名」辅助:把明细格式串里的 {{字段}} 替换为字段名,其余字符(用户手输的分隔符等)原样保留
+// nameMap 为宿主注入的 {字段: 显示名} 映射(station 把内置字段与自定义字段的显示名一并注入),
+// 渲染层只做查表,映射缺失时原样显示占位符名——不在渲染层做业务字段美化,原因有二:
+// 1) 采购命名规则(计划采购数量_采购单位 → 计划采购数量(采购单位))是宿主业务知识,由 station 生成 map 时给出;
+// 2) 格式串里出现表格列前缀「列.」属异常(该占位符在明细单元格本就取不到值,渲染会露原文),
+//    原样展示让异常可见,不在渲染层剥离掩盖
+const detailFieldNamesText = (templateText, nameMap) => {
+  if (!templateText) return ''
+  return String(templateText).replace(
+    /{{\s*([^}]+?)\s*}}/g,
+    (raw, name) => (nameMap && nameMap[name]) || name
+  )
+}
+
 @inject('printerStore')
 @observer
 class Table extends React.Component {
@@ -61,7 +75,10 @@ class Table extends React.Component {
 
   handleClick = e => {
     const { name } = this.props
-    const { index } = e.target.dataset
+    // 用 currentTarget(th 自身)取列 index:开关开启后列头内渲染字段名行 div(需求1058853),
+    // 点击/拖拽落在该 div 时 e.target 无 data-index,index 变 undefined 会让选中指向 column.undefined,
+    // EditorField.renderTable 解构 computedSelectedInfo 直接崩溃白屏
+    const { index } = e.currentTarget.dataset
 
     dispatchMsg('gm-printer-select', {
       selected: getTableColumnName(name, index)
@@ -70,7 +87,8 @@ class Table extends React.Component {
 
   handleDragStart = e => {
     const { name } = this.props
-    const { index } = e.target.dataset
+    // 同 handleClick:字段名行 div 上发起拖拽时 e.target 无 data-index
+    const { index } = e.currentTarget.dataset
 
     this.setState({
       index
@@ -88,7 +106,8 @@ class Table extends React.Component {
   }
 
   handleDrop = e => {
-    const { index } = e.target.dataset
+    // 同 handleClick:drop 到字段名行 div 上时 e.target 无 data-index
+    const { index } = e.currentTarget.dataset
 
     if (this.state.index !== index) {
       dispatchMsg('gm-printer-table-drag', {
@@ -276,7 +295,20 @@ class Table extends React.Component {
                 onDrop={this.handleDrop}
                 onDragOver={this.handleDragOver}
               >
-                {headText(col)}
+                {col.isSpecialColumn && config.show_detail_field_name ? (
+                  <>
+                    {headText(col)}
+                    {/* 开关开启(需求1058853):列名保留,下方另起一行显示格式串对应的字段名 */}
+                    <div className='gm-printer-detail-field-names'>
+                      {detailFieldNamesText(
+                        col.text || config.specialConfig?.template_text,
+                        printerStore.data?._detailFieldNameMap
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  headText(col)
+                )}
               </th>
             ))}
           </tr>
