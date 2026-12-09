@@ -1,7 +1,7 @@
 import i18next from '../../locales'
 import React from 'react'
 import PropTypes from 'prop-types'
-import { Flex, Option, Select } from '../components/index'
+import { Flex, Option, Select, Switch } from '../components/index'
 import {
   Gap,
   Title,
@@ -20,6 +20,7 @@ import {
   getDataKeyPrefix,
   getDataKeySuffix,
   isDetailOneRowSelectKey,
+  isLastColDataKey
 } from '../common/data_key_util'
 
 const dataKeyList = [
@@ -65,10 +66,7 @@ const detailSortOptionsForMerchant = [
 class TableDetailEditor extends React.Component {
   handleDataKeyChange = dataKey => {
     const { editStore, addFields } = this.props
-    editStore.setPurchaseTableKey(
-      dataKey,
-      addFields.specialTableConfig
-    )
+    editStore.setPurchaseTableKey(dataKey, addFields.specialTableConfig)
   }
 
   handlePurchaseSettingKeyChange = dataKey => {
@@ -124,6 +122,12 @@ class TableDetailEditor extends React.Component {
     editStore.setSpecialText(value)
   }
 
+  // 切换「列名显示明细字段名」开关
+  handleShowDetailFieldNameSwitch = val => {
+    const { editStore } = this.props
+    editStore.switchShowDetailFieldName(val)
+  }
+
   handleSpecialStyleChange = value => {
     const { editStore } = this.props
     editStore.setSpecialStyle(value)
@@ -132,12 +136,16 @@ class TableDetailEditor extends React.Component {
   render() {
     const {
       addFields: { detailFields, specialTableConfig = {} },
-      editStore
+      editStore,
+      // 是否展示「列名显示明细字段名」开关(与 editor.js 默认值保持一致为 false,宿主显式传 true 开启)
+      showDetailFieldNameSwitch = false
     } = this.props
     const {
       purchaseSettingKey,
       // 明细行排序 key（老模板可能未定义，默认 0=DEFAULT）
       detail_sort_type = 0,
+      // 「列名显示明细字段名」开关（老模板未定义，默认关闭）
+      show_detail_field_name = false,
       specialConfig: { template_text, style }
     } = this.props.config
 
@@ -265,6 +273,26 @@ class TableDetailEditor extends React.Component {
                 />
               </>
             )}
+
+            {/* 列名显示明细字段名(需求1058853):仅「单列-总表最后一列(换行/不换行)」布局显示,其余布局忽略;
+                分拣等宿主通过 showDetailFieldNameSwitch=false 隐藏(其数据层无字段名映射,开启会露出内部字段id) */}
+            {isLastColDataKey(editStore.computedDataKey) &&
+              showDetailFieldNameSwitch && (
+                <>
+                  <Flex alignCenter className='gm-padding-top-5'>
+                    <div>{i18next.t('列名显示明细字段名')}：</div>
+                    <Switch
+                      checked={show_detail_field_name}
+                      onChange={this.handleShowDetailFieldNameSwitch}
+                    />
+                  </Flex>
+                  <TipInfo
+                    text={i18next.t(
+                      '说明：开启后打印时在明细列名下方一行显示格式串中的字段名。'
+                    )}
+                  />
+                </>
+              )}
           </>
         )}
       </div>
@@ -275,7 +303,9 @@ class TableDetailEditor extends React.Component {
 TableDetailEditor.propTypes = {
   addFields: PropTypes.object.isRequired,
   editStore: PropTypes.object,
-  config: PropTypes.object
+  config: PropTypes.object,
+  // 是否展示「列名显示明细字段名」开关(分拣编辑器等宿主传 false 隐藏)
+  showDetailFieldNameSwitch: PropTypes.bool
 }
 
 @inject('editStore')
@@ -292,6 +322,7 @@ class EditorSpecialTable extends React.Component {
           <TableDetailEditor
             config={tableConfig}
             addFields={this.props.addFields}
+            showDetailFieldNameSwitch={this.props.showDetailFieldNameSwitch}
           />
         )
       } else {
@@ -304,7 +335,8 @@ class EditorSpecialTable extends React.Component {
 
 EditorSpecialTable.propTypes = {
   addFields: PropTypes.object.isRequired,
-  editStore: PropTypes.object
+  editStore: PropTypes.object,
+  showDetailFieldNameSwitch: PropTypes.bool
 }
 
 export default EditorSpecialTable

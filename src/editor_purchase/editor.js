@@ -20,7 +20,15 @@ import withStore from '../common/hoc_with_store'
 @observer
 class Editor extends React.Component {
   render() {
-    const { onSave, showEditor, addFields, isPurchase } = this.props
+    const {
+      onSave,
+      showEditor,
+      addFields,
+      isPurchase,
+      // 是否透出「列名显示明细字段名」开关:默认 false——本库为公共 npm 包,
+      // 宿主数据层未注入 _detailFieldNameMap 时开启会露出内部字段 id,须由宿主显式传入开启
+      showDetailFieldNameSwitch = false
+    } = this.props
     const editFieldConfig = addFields?.editFieldConfig
 
     return (
@@ -48,7 +56,10 @@ class Editor extends React.Component {
             <Gap height='5px' />
             <EditorAddField addFields={addFields} />
             <Gap height='5px' />
-            <EditorSpecialTable addFields={addFields} />
+            <EditorSpecialTable
+              addFields={addFields}
+              showDetailFieldNameSwitch={showDetailFieldNameSwitch}
+            />
             <Gap height='5px' />
             <EditorSumTable addFields={addFields} />
             <div id='gm-printer-tip' />
@@ -71,12 +82,16 @@ Editor.propTypes = {
   showEditor: PropTypes.bool,
   mockData: PropTypes.object.isRequired,
   addFields: PropTypes.object.isRequired,
-  isPurchase: PropTypes.bool
+  isPurchase: PropTypes.bool,
+  // 是否透出「列名显示明细字段名」开关(默认 false,宿主显式传 true 开启)
+  showDetailFieldNameSwitch: PropTypes.bool
 }
 
 Editor.defaultProps = {
   onSave: _.noop,
-  isPurchase: false
+  isPurchase: false,
+  // 默认不透出开关,由宿主(如 station 采购模板编辑器)显式传 true 开启
+  showDetailFieldNameSwitch: false
 }
 
 export default Editor
