@@ -345,7 +345,7 @@ class Line extends React.Component {
 
   render() {
     const {
-      style: { borderTopWidth, borderTopStyle, borderTopVertical, width }
+      style: { borderTopWidth, borderTopStyle, transform, width }
     } = this.props
 
     return (
@@ -373,7 +373,7 @@ class Line extends React.Component {
           ))}
         </select>
         <select
-          value={borderTopVertical}
+          value={transform || 'rotate(0)'}
           onChange={e => this.handleChange('transform', e.target.value)}
         >
           <option value='rotate(0)'>{i18next.t('横线')}</option>
